@@ -179,7 +179,7 @@ function miAvance() {
 }
 
 function pestanas() {
-  const items = [['vender', 'Vender'], ['ventas', 'Mis ventas'], ['ranking', 'Ranking'], ['logros', 'Logros']];
+  const items = [['vender', 'Vender'], ['ventas', 'Mis ventas'], ['ranking', '¿Cómo vamos?'], ['logros', 'Logros']];
   return el('nav', { class: 'pestanas', 'aria-label': 'Secciones' },
     items.map(([id, txt]) => el('button', {
       class: 'pestana' + (S.vista === id ? ' activa' : ''), 'aria-current': S.vista === id ? 'page' : null,
@@ -439,15 +439,69 @@ function misVentas() {
   return cont;
 }
 
-// ---------- Ranking ----------
+// ---------- Equipo: ritmo de ventas de cada papá ----------
+function ritmo(p, pctEquipo, promedio) {
+  if (p.goal && p.sold >= p.goal) return ['completo', '¡Completó!'];
+  if (!p.sold) return ['cero', 'Aún sin ventas'];
+  if (p.goal) {
+    const pct = p.sold / p.goal;
+    if (pct >= pctEquipo + 0.1) return ['adelante', 'Va adelante'];
+    if (pct <= pctEquipo - 0.1) return ['acelerar', 'Puede acelerar'];
+    return ['ritmo', 'Al ritmo del equipo'];
+  }
+  if (p.sold >= promedio * 1.25) return ['adelante', 'Va adelante'];
+  if (p.sold <= promedio * 0.75) return ['acelerar', 'Puede acelerar'];
+  return ['ritmo', 'Al ritmo del equipo'];
+}
+
 function ranking() {
-  const { leaderboard, me, raffle } = S.ctx;
+  const { leaderboard, me, raffle, totals } = S.ctx;
   const t = tema(raffle.discipline);
-  return el('ol', { class: 'ranking' }, leaderboard.map((p, i) => el('li', { class: 'rank' + (p.id === me.id ? ' rank-yo' : '') + (i === 0 && p.sold > 0 ? ' rank-lider' : '') },
-    el('span', { class: 'rank-pos' }, i === 0 && p.sold > 0 ? '🏆' : i + 1),
-    el('span', { class: 'rank-nombre' }, p.id === me.id ? `${p.name} (tú)` : p.name),
-    p.badges ? el('span', { class: 'rank-ins', title: 'Insignias' }, `${t.icono} ${p.badges}`) : null,
-    el('span', { class: 'rank-vendidos' }, p.sold))));
+  const total = raffle.total_tickets;
+  const pctEquipo = totals.sold / total;
+  const n = leaderboard.length || 1;
+  const promedio = totals.sold / n;
+  const conMeta = leaderboard.some((p) => p.goal);
+  const orden = [...leaderboard].sort((a, b) =>
+    (conMeta ? (b.goal ? b.sold / b.goal : 0) - (a.goal ? a.sold / a.goal : 0) : 0) || b.sold - a.sold
+    || (a.first_at || '9').localeCompare(b.first_at || '9'));
+  const completaron = leaderboard.filter((p) => p.goal && p.sold >= p.goal).length;
+  const sinVentas = leaderboard.filter((p) => !p.sold).length;
+
+  // Mi lugar y a quién puedo alcanzar
+  const pos = orden.findIndex((p) => p.id === me.id);
+  const yo = orden[pos];
+  let miLugar = null;
+  if (yo) {
+    if (pos === 0 && yo.sold > 0) miLugar = `¡Vas en primer lugar! ${t.icono}`;
+    else {
+      const arriba = [...orden.slice(0, pos)].reverse().find((p) => p.sold > yo.sold);
+      const dif = arriba ? arriba.sold - yo.sold + 1 : 0;
+      miLugar = `Vas en el lugar ${pos + 1} de ${orden.length}.`
+        + (arriba ? ` Con ${dif} ${dif === 1 ? 'boleto' : 'boletos'} más pasas a ${arriba.name}.` : '');
+    }
+  }
+
+  return el('div', { class: 'equipo' },
+    el('section', { class: 'equipo-resumen' },
+      el('div', {}, el('strong', {}, `${Math.floor(pctEquipo * 100)}%`), el('span', {}, 'de la meta del equipo')),
+      el('div', {}, el('strong', {}, `${total - totals.sold}`), el('span', {}, 'boletos por vender')),
+      conMeta ? el('div', {}, el('strong', {}, `${completaron} de ${leaderboard.length}`), el('span', {}, 'papás completaron'))
+              : el('div', {}, el('strong', {}, promedio.toFixed(1)), el('span', {}, 'boletos por papá'))),
+    miLugar ? el('p', { class: 'banda banda-info' }, miLugar) : null,
+    sinVentas && sinVentas < leaderboard.length ? el('p', { class: 'ayuda' }, `${sinVentas} ${sinVentas === 1 ? 'papá todavía no vende' : 'papás todavía no venden'}. ¡Entre todos se llega a la meta!`) : null,
+    el('ol', { class: 'ranking' }, orden.map((p, i) => {
+      const [clase, etiqueta] = ritmo(p, pctEquipo, promedio);
+      const pct = p.goal ? Math.min(100, Math.round((p.sold * 100) / p.goal)) : (promedio ? Math.min(100, Math.round((p.sold * 50) / promedio)) : 0);
+      return el('li', { class: 'rank' + (p.id === me.id ? ' rank-yo' : '') + (i === 0 && p.sold > 0 ? ' rank-lider' : '') },
+        el('span', { class: 'rank-pos' }, i === 0 && p.sold > 0 ? '🏆' : i + 1),
+        el('div', { class: 'rank-cuerpo' },
+          el('div', { class: 'rank-fila' },
+            el('span', { class: 'rank-nombre' }, p.id === me.id ? `${p.name} (tú)` : p.name),
+            el('span', { class: `ritmo ritmo-${clase}` }, etiqueta)),
+          el('div', { class: 'barra barra-rank' }, el('span', { style: { width: pct + '%' } }))),
+        el('span', { class: 'rank-vendidos' }, p.sold, p.goal ? el('small', {}, `/${p.goal}`) : null));
+    })));
 }
 
 // ---------- Logros ----------
