@@ -2,7 +2,7 @@
 import { sb, rpc, q } from './api.js';
 import {
   el, $, vaciar, dinero, num, fecha, faltan, haceCuanto, linkWhatsApp, aviso, avisoError,
-  hoja, confeti, ocupado, textoError,
+  hoja, confeti, ocupado, textoError, copiar, confirmar,
 } from './ui.js';
 import { INSIGNIAS, PRIORIDAD, tema, insignia, aplicarTema } from './temas.js';
 
@@ -62,6 +62,7 @@ function estado(t) {
   const me = S.ctx.me.id;
   if (t.status === 'sold') return t.seller_id === me ? 'vendido-mio' : 'vendido';
   if (t.status === 'held' && new Date(t.hold_until).getTime() > ahora()) return t.held_by === me ? 'carrito' : 'apartado';
+  if (t.status === 'reserved' && new Date(t.hold_until).getTime() > ahora()) return t.held_by === me ? 'reservado-mio' : 'apartado';
   return 'libre';
 }
 function enMiBloque(n) {
@@ -89,6 +90,7 @@ function pintar() {
     avisoFecha(),
     marcador(),
     miAvance(),
+    raffle.status === 'active' ? compartir() : null,
     pestanas(),
     el('main', { id: 'contenido', class: 'contenido' }, vista()),
     raffle.status === 'active' ? barraCarrito() : null,
@@ -144,8 +146,8 @@ function marcador() {
   else {
     frase = lograda ? metas[lograda] + ' ' : '';
     frase += siguiente === 100
-      ? `Faltan solo ${faltanN} ${faltanN === 1 ? 'boleto' : 'boletos'} para vender todo.`
-      : `Faltan ${paraSiguiente} ${paraSiguiente === 1 ? 'boleto' : 'boletos'} para llegar al ${siguiente}%.`;
+      ? (faltanN === 1 ? '¡Falta solo 1 boleto para vender todo!' : `Faltan solo ${faltanN} boletos para vender todo.`)
+      : (paraSiguiente === 1 ? `Falta 1 boleto para llegar al ${siguiente}%.` : `Faltan ${paraSiguiente} boletos para llegar al ${siguiente}%.`);
   }
   return el('section', { class: 'marcador', 'aria-label': 'Avance del equipo' },
     el('div', { class: 'marcador-tablero' },
@@ -178,13 +180,55 @@ function miAvance() {
       ultimas.map((i) => el('li', { title: i.nombre }, el('span', { 'aria-hidden': 'true' }, i.icono), i.nombre))) : null);
 }
 
+function linkCompra() {
+  return `${location.origin}/c/${S.ctx.me.public_code}`;
+}
+
+function numerosParaCompartir() {
+  return [...S.tickets.values()].filter((t) => estado(t) === 'libre' && puedoTomar(t.number)).map((t) => t.number);
+}
+
+function mensajeCompartir() {
+  const { raffle, club } = S.ctx;
+  const t = tema(raffle.discipline);
+  const libres = numerosParaCompartir();
+  const T = raffle.total_tickets;
+  const lista = libres.slice(0, 40).map((n) => num(n, T)).join(', ') + (libres.length > 40 ? ` y ${libres.length - 40} más` : '');
+  return `${t.icono} ¡Apoya a ${club.name}!\n` +
+    `Rifa: ${raffle.name}${raffle.prize ? ` · Premio: ${raffle.prize}` : ''}\n` +
+    `Boleto: ${dinero(raffle.ticket_price)} · Sorteo: ${fecha(raffle.draw_at, false)}\n\n` +
+    (libres.length ? `Números disponibles: ${lista}\n\n` : '') +
+    `Elige el tuyo aquí y te lo aparto: ${linkCompra()}`;
+}
+
+async function compartirDisponibles() {
+  const texto = mensajeCompartir();
+  if (navigator.share) {
+    try { await navigator.share({ text: texto }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  window.open(linkWhatsApp('', texto), '_blank', 'noopener');
+}
+
+function compartir() {
+  const { raffle } = S.ctx;
+  const libres = numerosParaCompartir().length;
+  return el('section', { class: 'compartir' },
+    el('button', { class: 'btn btn-whatsapp btn-grande btn-compartir', disabled: !libres, onclick: compartirDisponibles },
+      el('span', { 'aria-hidden': 'true' }, '📣'), libres ? ' Compartir boletos disponibles' : ' Ya no tienes boletos disponibles'),
+    el('p', { class: 'ayuda' }, libres
+      ? `Envía tus ${libres} ${libres === 1 ? 'número disponible' : 'números disponibles'} con tu enlace de compra. Quien lo abra elige y le quedan apartados ${raffle.reserve_hours} h a tu nombre hasta que te pague.`
+      : '¡Vendiste o apartaste todos tus números!'),
+    el('button', { class: 'btn-texto', onclick: () => copiar(linkCompra()) }, 'Copiar solo el enlace'));
+}
+
 function pestanas() {
+  const pend = S.ctx.me.pending || 0;
   const items = [['vender', 'Vender'], ['ventas', 'Mis ventas'], ['ranking', '¿Cómo vamos?'], ['logros', 'Logros']];
   return el('nav', { class: 'pestanas', 'aria-label': 'Secciones' },
     items.map(([id, txt]) => el('button', {
       class: 'pestana' + (S.vista === id ? ' activa' : ''), 'aria-current': S.vista === id ? 'page' : null,
       onclick: () => { S.vista = id; if (id === 'ventas') S.ventas = null; pintar(); },
-    }, txt)));
+    }, txt, id === 'ventas' && pend ? el('span', { class: 'globo', 'aria-label': `${pend} por confirmar` }, pend) : null)));
 }
 
 function vista() {
@@ -210,6 +254,7 @@ function tablero() {
     el('ul', { class: 'leyenda' },
       el('li', {}, el('i', { class: 'n-libre' }), 'Disponible'),
       el('li', {}, el('i', { class: 'n-carrito' }), 'En tu venta'),
+      el('li', {}, el('i', { class: 'n-reservado-mio' }), 'Te lo apartaron'),
       el('li', {}, el('i', { class: 'n-apartado' }), 'Apartado'),
       el('li', {}, el('i', { class: 'n-vendido' }), 'Vendido')),
     lista.length
@@ -222,7 +267,7 @@ function celda(t) {
   const e = estado(t);
   const bloqueado = !puedoTomar(t.number) && e === 'libre';
   const activo = raffle.status === 'active' && (e === 'libre' || e === 'carrito') && !bloqueado;
-  const etiquetas = { libre: 'disponible', carrito: 'en tu venta', apartado: 'apartado por otro papá', vendido: 'vendido', 'vendido-mio': 'vendido por ti' };
+  const etiquetas = { libre: 'disponible', carrito: 'en tu venta', apartado: 'apartado', vendido: 'vendido', 'vendido-mio': 'vendido por ti', 'reservado-mio': 'apartado por un comprador con tu enlace' };
   return el('button', {
     class: `n n-${e}${bloqueado ? ' n-ajeno' : ''}`,
     disabled: !activo,
@@ -322,7 +367,7 @@ function formularioVenta(nums) {
         ocupado(btn, false); cerrar(); await cargar(); pintar(); return;
       }
       cerrar();
-      await cargar(); pintar();
+      marcarVisto(); await cargar(); pintar();
       ventaLista(r, pagado.checked);
     } catch (e) { ocupado(btn, false); avisoError(e); }
   } },
@@ -389,6 +434,11 @@ function celebrar(nuevas, metas) {
   siguiente();
 }
 
+// Tras una venta propia, la celebración ya muestra la meta: no repetirla como aviso
+function marcarVisto() {
+  if (S.ctx) localStorage.setItem('rkn-visto-' + S.ctx.raffle.id, String(Date.now() + S.offset + 1000));
+}
+
 // Metas de equipo logradas mientras el papá no estaba en la página
 function revisarMetasNuevas() {
   const clave = 'rkn-visto-' + S.ctx.raffle.id;
@@ -407,11 +457,41 @@ function misVentas() {
   const cont = el('div', { class: 'ventas' });
   if (!S.ventas) {
     cont.append(el('p', { class: 'vacio' }, 'Cargando tus ventas…'));
-    rpc('seller_my_sales', { p_token: token }).then((v) => { S.ventas = v; if (S.vista === 'ventas') pintar(); }).catch(avisoError);
+    Promise.all([rpc('seller_my_sales', { p_token: token }), rpc('seller_pending', { p_token: token })])
+      .then(([v, p]) => { S.ventas = v; S.pendientes = p; if (S.vista === 'ventas') pintar(); }).catch(avisoError);
     return cont;
   }
-  if (!S.ventas.length) return el('p', { class: 'vacio' }, 'Aún no tienes ventas. Elige números en la pestaña Vender.');
   const { raffle } = S.ctx;
+  const T = raffle.total_tickets;
+  if (S.pendientes?.length) {
+    cont.append(el('h2', { class: 'sub' }, `Por confirmar (${S.pendientes.length})`),
+      el('p', { class: 'ayuda' }, 'Personas que apartaron números con tu enlace. Confirma cuando te paguen, o recházala si no la reconoces.'));
+    for (const p of S.pendientes) {
+      const nums = p.numbers.map((n) => num(n, T)).join(', ');
+      const horas = Math.max(0, Math.round((new Date(p.expires_at).getTime() - ahora()) / 3600000));
+      cont.append(el('article', { class: 'venta venta-pendiente' },
+        el('div', { class: 'venta-cabeza' }, el('p', { class: 'venta-comprador' }, p.buyer_name, p.buyer_phone ? el('small', {}, ` · ${p.buyer_phone}`) : ''), el('p', { class: 'venta-monto' }, dinero(p.amount))),
+        el('ul', { class: 'venta-nums' }, p.numbers.map((n) => el('li', { class: 'pendiente' }, num(n, T)))),
+        el('p', { class: 'venta-estado' }, horas ? `Se libera en ${horas} h si no se confirma` : 'Se libera en menos de una hora'),
+        el('div', { class: 'fila-botones' },
+          el('button', { class: 'btn btn-chico', onclick: async (ev) => {
+            ocupado(ev.currentTarget, true);
+            try {
+              const r = await rpc('seller_confirm_reservation', { p_token: token, p_sale_id: p.id, p_paid: true });
+              S.ventas = null; marcarVisto(); await cargar(); pintar();
+              ventaLista(r, true);
+            } catch (e) { ocupado(ev.currentTarget, false); avisoError(e); }
+          } }, 'Ya me pagó: confirmar'),
+          el('a', { class: 'btn btn-whatsapp btn-chico', target: '_blank', rel: 'noopener',
+            href: linkWhatsApp(p.buyer_phone, `Hola ${p.buyer_name}, soy ${S.ctx.me.name}. Vi que apartaste los números ${nums} de la rifa "${raffle.name}" (${dinero(p.amount)}). Te comparto cómo pagarme: `) }, 'Escribirle'),
+          el('button', { class: 'btn btn-sec btn-chico', onclick: async () => {
+            if (!(await confirmar(`¿Rechazar el apartado de ${p.buyer_name}? Los números ${nums} quedarán libres.`, { si: 'Rechazar', peligro: true }))) return;
+            try { await rpc('seller_reject_reservation', { p_token: token, p_sale_id: p.id }); S.ventas = null; await cargar(); pintar(); aviso('Apartado rechazado.'); } catch (e) { avisoError(e); }
+          } }, 'Rechazar'))));
+    }
+    cont.append(el('h2', { class: 'sub' }, 'Ventas confirmadas'));
+  }
+  if (!S.ventas.length) { cont.append(el('p', { class: 'vacio' }, 'Aún no tienes ventas confirmadas. Elige números en la pestaña Vender o comparte tu enlace para compradores.')); return cont; }
   const porCobrar = S.ventas.reduce((s, v) => s + v.tickets.filter((t) => !t.paid).length, 0) * raffle.ticket_price;
   const cobrado = S.ventas.reduce((s, v) => s + v.tickets.filter((t) => t.paid).length, 0) * raffle.ticket_price;
   cont.append(el('p', { class: 'ventas-resumen' }, `Cobrado: ${dinero(cobrado)} · Por cobrar: ${dinero(porCobrar)}`));
@@ -422,8 +502,8 @@ function misVentas() {
       el('div', { class: 'venta-cabeza' },
         el('p', { class: 'venta-comprador' }, v.buyer_name),
         el('p', { class: 'venta-monto' }, dinero(v.amount))),
-      el('ul', { class: 'venta-nums' }, v.tickets.map((t) => el('li', { class: t.paid ? 'pagado' : 'pendiente' }, num(t.number, raffle.total_tickets)))),
-      el('p', { class: 'venta-estado' }, todos ? 'Pagada' : 'Pendiente de pago', ` · ${haceCuanto(v.created_at)}`),
+      el('ul', { class: 'venta-nums' }, v.tickets.map((t) => el('li', { class: t.paid ? 'pagado' : 'pendiente' }, num(t.number, T)))),
+      el('p', { class: 'venta-estado' }, todos ? 'Pagada' : 'Pendiente de pago', v.source === 'buyer_link' ? ' · por tu enlace' : '', ` · ${haceCuanto(v.created_at)}`),
       el('div', { class: 'fila-botones' },
         el('button', { class: 'btn btn-sec btn-chico', onclick: async (ev) => {
           ocupado(ev.currentTarget, true);

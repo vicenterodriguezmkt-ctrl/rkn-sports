@@ -8,7 +8,13 @@ import { DISCIPLINAS, tema, insignia, aplicarTema } from './temas.js';
 import { PAGO_RIFA } from './config.js';
 
 const app = $('#app');
-const S = { sesion: null, esRKN: false, clubes: [] };
+const S = { sesion: null, esRKN: false, clubes: [], novedadesRKN: 0 };
+const CLAVE_VISTO = 'rkn-panel-visto';
+const ultimaVisitaRKN = () => Number(localStorage.getItem(CLAVE_VISTO) || 0);
+
+// Si Google o Supabase rechazan el acceso, el motivo llega en la dirección: lo guardamos para mostrarlo
+const paramsAcceso = new URLSearchParams(location.search + '&' + location.hash.replace(/^#/, ''));
+let errorAcceso = paramsAcceso.get('error_description') || paramsAcceso.get('error') || null;
 
 const ESTADOS_RIFA = {
   draft: 'Borrador', pending_payment: 'Pendiente de pago', active: 'Activa',
@@ -23,6 +29,7 @@ const MODOS = {
 
 const ir = (ruta) => { location.hash = ruta; };
 const linkVendedor = (token) => `${location.origin}/v/${token}`;
+const linkCompra = (code) => `${location.origin}/c/${code}`;
 
 // ---------- Estructura ----------
 function marco(...contenido) {
@@ -31,7 +38,8 @@ function marco(...contenido) {
     el('header', { class: 'a-barra' },
       el('a', { class: 'a-marca', href: '#/' }, el('span', { class: 'a-marca-rkn' }, 'RKN'), ' Sports'),
       usuario ? el('div', { class: 'a-usuario' },
-        S.esRKN ? el('a', { class: 'btn btn-sec btn-chico', href: '#/rkn' }, 'Panel RKN') : null,
+        S.esRKN ? el('a', { class: 'btn btn-sec btn-chico', href: '#/rkn' }, 'Panel RKN',
+          S.novedadesRKN ? el('span', { class: 'globo', 'aria-label': `${S.novedadesRKN} novedades` }, S.novedadesRKN) : null) : null,
         el('button', { class: 'btn-texto', onclick: async () => { await sb.auth.signOut(); location.hash = '#/'; location.reload(); } }, 'Salir')) : null),
     el('main', { class: 'a-main' }, contenido),
   ];
@@ -58,6 +66,7 @@ function vistaAcceso() {
       el('h1', {}, 'Rifas para tu equipo, vendidas entre todos los papás.'),
       el('p', {}, 'Reparte los números, vende desde el celular sin repetir boletos y sigue el avance del equipo en tiempo real.'),
       invitacion ? el('p', { class: 'banda banda-info' }, 'Te invitaron a administrar un club. Entra para aceptar la invitación.') : null,
+      errorAcceso ? el('p', { class: 'banda banda-alerta' }, `No se pudo iniciar sesión. Motivo: ${errorAcceso}`) : null,
       el('div', { class: 'acceso-botones' },
         el('button', { class: 'btn btn-grande btn-google', onclick: () => entrar('google') }, 'Entrar con Google'),
         el('button', { class: 'btn btn-grande btn-facebook', onclick: () => entrar('facebook') }, 'Entrar con Facebook')),
@@ -72,6 +81,14 @@ async function cargarClubes() {
   S.clubes = ids.length ? await q(sb.from('clubs').select('*').in('id', ids).order('created_at')) : [];
   const pa = await q(sb.from('platform_admins').select('user_id').eq('user_id', uid));
   S.esRKN = pa.length > 0;
+  if (S.esRKN) {
+    const visto = ultimaVisitaRKN();
+    const [todos, pend] = await Promise.all([
+      q(sb.from('clubs').select('id,created_at')),
+      q(sb.from('raffles').select('id').eq('status', 'pending_payment')),
+    ]);
+    S.novedadesRKN = todos.filter((c) => new Date(c.created_at).getTime() > visto).length + pend.length;
+  }
 }
 
 async function vistaInicio() {
@@ -155,7 +172,10 @@ async function vistaClub(id) {
   const club = (await q(sb.from('clubs').select('*').eq('id', id)))[0];
   if (!club) throw new Error('SIN_PERMISO');
   aplicarTema(club.discipline);
-  const rifas = await q(sb.from('raffles').select('*').eq('club_id', id).order('created_at', { ascending: false }));
+  const [rifas, admins] = await Promise.all([
+    q(sb.from('raffles').select('*').eq('club_id', id).order('created_at', { ascending: false })),
+    rpc('club_admins', { p_club: id }),
+  ]);
   vaciar(app, marco(
     el('section', { class: 'club-cabeza' },
       club.logo_url ? el('img', { src: club.logo_url, alt: '', class: 'club-logo' }) : el('span', { class: 'club-logo' }, tema(club.discipline).icono),
@@ -177,7 +197,44 @@ async function vistaClub(id) {
           el('small', {}, `${r.total_tickets} números · ${dinero(r.ticket_price)} · ${r.draw_at ? fechaCorta(r.draw_at) : 'sin fecha'}`)),
         el('span', { class: `estado estado-${r.status}` }, ESTADOS_RIFA[r.status])))))
       : el('div', { class: 'vacio' }, el('p', {}, 'Crea tu primera rifa: define el premio, cuántos números y el precio.'),
-        el('a', { class: 'btn', href: `#/club/${id}/nueva` }, 'Crear rifa'))));
+        el('a', { class: 'btn', href: `#/club/${id}/nueva` }, 'Crear rifa')),
+    seccionAdmins(club, admins)));
+}
+
+function seccionAdmins(club, admins) {
+  const yo = admins.find((a) => a.is_me);
+  const soyDueno = yo?.role === 'owner';
+  const puedoGestionar = soyDueno || S.esRKN;
+  const dueno = admins.find((a) => a.role === 'owner');
+  const accion = async (fn, args, ok, despues) => {
+    try { await rpc(fn, args); aviso(ok, 'exito'); despues ? despues() : vistaClub(club.id); } catch (e) { avisoError(e); }
+  };
+  return el('section', { class: 'admins' },
+    el('h2', { class: 'sub' }, 'Administradores'),
+    el('p', { class: 'ayuda' }, soyDueno
+      ? 'Como dueño del club puedes quitar administradores o pasarle la propiedad a otro.'
+      : `${dueno ? dueno.name + ' es el dueño del club. ' : ''}Cualquier administrador puede invitar a más personas.`),
+    el('ul', { class: 'papas' }, admins.map((a) => el('li', { class: 'papa' },
+      el('div', { class: 'papa-cabeza' },
+        el('p', { class: 'papa-nombre' }, a.name, a.is_me ? ' (tú)' : ''),
+        el('span', { class: `estado ${a.role === 'owner' ? 'estado-active' : ''}` }, a.role === 'owner' ? 'Dueño' : 'Administrador')),
+      el('p', { class: 'papa-datos' }, `${a.email || ''} · desde ${fechaCorta(a.since)}`),
+      el('div', { class: 'fila-botones fila-izq' },
+        puedoGestionar && a.role !== 'owner' ? [
+          el('button', { class: 'btn btn-sec btn-chico', onclick: async () => {
+            if (!(await confirmar(`¿Hacer dueño del club a ${a.name}? ${soyDueno ? 'Tú quedarás como administrador.' : ''}`, { si: 'Hacer dueño' }))) return;
+            accion('transfer_club_ownership', { p_club: club.id, p_new_owner: a.user_id }, `${a.name} ahora es el dueño del club.`);
+          } }, 'Hacer dueño'),
+          el('button', { class: 'btn btn-peligro btn-chico', onclick: async () => {
+            if (!(await confirmar(`¿Quitar a ${a.name} como administrador? Ya no podrá entrar al club.`, { si: 'Quitar', peligro: true }))) return;
+            accion('remove_club_admin', { p_club: club.id, p_user: a.user_id }, `${a.name} ya no es administrador.`);
+          } }, 'Quitar')] : null,
+        a.is_me && a.role !== 'owner' ? el('button', { class: 'btn btn-sec btn-chico', onclick: async () => {
+          if (!(await confirmar(`¿Dejar de administrar ${club.name}? Para volver necesitarás una nueva invitación.`, { si: 'Dejar de administrar', peligro: true }))) return;
+          accion('leave_club', { p_club: club.id }, `Ya no administras ${club.name}.`, () => ir('#/'));
+        } }, 'Dejar de administrar') : null,
+        a.is_me && a.role === 'owner' && admins.length === 1 ? el('p', { class: 'ayuda' }, 'Invita a otro papá como administrador para que te ayude con las rifas.') : null)))),
+    el('button', { class: 'btn btn-sec', onclick: () => invitarAdmin(club) }, 'Invitar administrador'));
 }
 
 async function invitarAdmin(club) {
@@ -214,6 +271,7 @@ async function vistaFormRifa(clubId, rifaId) {
   const fechaIn = el('input', { type: 'datetime-local', value: aInputFecha(r?.draw_at) });
   const metodo = el('input', { value: r?.draw_method || '', placeholder: 'Ej. Últimos dígitos de la Lotería Nacional' });
   const minutos = el('input', { type: 'number', min: 1, max: 120, value: r?.hold_minutes || 10 });
+  const horasReserva = el('input', { type: 'number', min: 1, max: 168, value: r?.reserve_hours || 24 });
   const meta = el('input', { type: 'number', min: 1, value: r?.default_goal || '', placeholder: 'Sin meta' });
   const modoActual = r?.sale_mode || 'blocks_exclusive';
   const radios = Object.entries(MODOS).map(([k, [t, d]]) => el('label', { class: 'opcion' },
@@ -242,6 +300,7 @@ async function vistaFormRifa(clubId, rifaId) {
         name: nombre.value.trim(), prize: premio.value.trim() || null, description: desc.value.trim() || null,
         discipline: disc.value, draw_at: fechaIn.value ? new Date(fechaIn.value).toISOString() : null,
         draw_method: metodo.value.trim() || null, hold_minutes: Number(minutos.value || 10),
+        reserve_hours: Number(horasReserva.value || 24),
         default_goal: meta.value ? Number(meta.value) : null,
       };
       if (borrador) Object.assign(datos, {
@@ -274,7 +333,9 @@ async function vistaFormRifa(clubId, rifaId) {
       campo('Cómo se sortea', metodo)),
     el('fieldset', { class: 'campo' }, el('legend', {}, 'Modo de venta'), radios, borrador ? null : el('p', { class: 'ayuda' }, 'Ya no se puede cambiar.')),
     campoMeta,
-    campo('Minutos de apartado', minutos, 'Tiempo que un número queda bloqueado mientras el papá captura la venta.'),
+    el('div', { class: 'dos-columnas' },
+      campo('Minutos de apartado del papá', minutos, 'Mientras el papá captura una venta.'),
+      campo('Horas de apartado del comprador', horasReserva, 'Cuando alguien elige números con el enlace de compra.')),
     btn);
   vaciar(app, marco(
     el('a', { class: 'volver', href: r ? `#/rifa/${r.id}` : `#/club/${club.id}` }, '‹ Volver'),
@@ -303,7 +364,7 @@ async function vistaRifa(id) {
     try {
       if (R.pestana === 'papas') vaciar(cont, pestanaPapas(r, club, stats));
       if (R.pestana === 'ventas') vaciar(cont, await pestanaVentas(r));
-      if (R.pestana === 'numeros') vaciar(cont, pestanaNumeros(r, tickets, stats));
+      if (R.pestana === 'numeros') vaciar(cont, await pestanaNumeros(r, tickets, stats));
       if (R.pestana === 'config') vaciar(cont, pestanaConfig(r));
     } catch (e) { avisoError(e); }
   };
@@ -377,6 +438,7 @@ function pestanaPapas(r, club, stats) {
       el('div', { class: 'fila-botones fila-izq' },
         el('a', { class: 'btn btn-whatsapp btn-chico', href: linkWhatsApp(s.phone, msg), target: '_blank', rel: 'noopener' }, 'Enviar enlace'),
         el('button', { class: 'btn btn-sec btn-chico', onclick: () => copiar(linkVendedor(s.token)) }, 'Copiar enlace'),
+        s.public_code ? el('button', { class: 'btn btn-sec btn-chico', title: 'Enlace que el papá comparte con compradores', onclick: () => copiar(linkCompra(s.public_code)) }, 'Enlace de compra') : null,
         el('button', { class: 'btn btn-sec btn-chico', onclick: () => editarPapa(r, s) }, 'Editar')));
   }));
 
@@ -448,18 +510,21 @@ async function pestanaVentas(r) {
     const vis = ventas.filter((v) => !f || [v.buyer_name, v.buyer_phone, v.seller_name, ...v.tickets.map((t) => String(t.number))].join(' ').toLowerCase().includes(f));
     vaciar(lista, vis.map((v) => {
       const todos = v.tickets.every((t) => t.paid);
-      return el('article', { class: 'venta' },
+      const pendiente = v.status === 'pending';
+      return el('article', { class: 'venta' + (pendiente ? ' venta-pendiente' : '') },
         el('div', { class: 'venta-cabeza' }, el('p', { class: 'venta-comprador' }, v.buyer_name, v.buyer_phone ? el('small', {}, ` · ${v.buyer_phone}`) : ''), el('p', { class: 'venta-monto' }, dinero(v.amount))),
         el('ul', { class: 'venta-nums' }, v.tickets.map((t) => el('li', { class: t.paid ? 'pagado' : 'pendiente' }, num(t.number, r.total_tickets)))),
-        el('p', { class: 'venta-estado' }, `${todos ? 'Pagada' : 'Pendiente de pago'} · Vendió ${v.seller_name} · ${haceCuanto(v.created_at)}`),
+        el('p', { class: 'venta-estado' }, pendiente
+          ? `Apartado por enlace de ${v.seller_name}, falta que lo confirme · vence ${haceCuantoFuturo(v.expires_at)}`
+          : `${todos ? 'Pagada' : 'Pendiente de pago'} · Vendió ${v.seller_name}${v.source === 'buyer_link' ? ' (por enlace)' : ''} · ${haceCuanto(v.created_at)}`),
         el('div', { class: 'fila-botones fila-izq' },
-          el('button', { class: 'btn btn-sec btn-chico', onclick: async () => {
+          pendiente ? null : el('button', { class: 'btn btn-sec btn-chico', onclick: async () => {
             try { await rpc('admin_mark_paid', { p_sale_id: v.sale_id, p_paid: !todos }); vistaRifa(r.id); } catch (e) { avisoError(e); }
           } }, todos ? 'Marcar pendiente' : 'Marcar pagada'),
           el('button', { class: 'btn btn-peligro btn-chico', onclick: async () => {
-            if (!(await confirmar(`¿Cancelar la venta a ${v.buyer_name}? Sus números volverán a estar disponibles.`, { si: 'Cancelar venta', no: 'No', peligro: true }))) return;
+            if (!(await confirmar(`¿Cancelar ${pendiente ? 'el apartado' : 'la venta'} de ${v.buyer_name}? Sus números volverán a estar disponibles.`, { si: 'Cancelar venta', no: 'No', peligro: true }))) return;
             try { await rpc('admin_cancel_sale', { p_sale_id: v.sale_id }); aviso('Venta cancelada.'); vistaRifa(r.id); } catch (e) { avisoError(e); }
-          } }, 'Cancelar venta')));
+          } }, pendiente ? 'Cancelar apartado' : 'Cancelar venta')));
     }));
   };
   const buscador = el('input', { type: 'search', placeholder: 'Buscar por comprador, papá o número', value: R.buscar,
@@ -469,8 +534,13 @@ async function pestanaVentas(r) {
     el('div', { class: 'fila-botones fila-izq' }, buscador,
       el('button', { class: 'btn btn-sec btn-chico', onclick: () => exportarCSV(`ventas-${r.name}.csv`,
         [['Número', 'Comprador', 'Teléfono', 'Vendió', 'Pagado', 'Fecha']],
-        ventas.flatMap((v) => v.tickets.map((t) => [t.number, v.buyer_name, v.buyer_phone || '', v.seller_name, t.paid ? 'Sí' : 'No', new Date(v.created_at).toLocaleString('es-MX')]))) }, 'Descargar Excel (CSV)')),
+        ventas.filter((v) => v.status !== 'pending').flatMap((v) => v.tickets.map((t) => [t.number, v.buyer_name, v.buyer_phone || '', v.seller_name, t.paid ? 'Sí' : 'No', new Date(v.created_at).toLocaleString('es-MX')]))) }, 'Descargar Excel (CSV)')),
     lista);
+}
+
+function haceCuantoFuturo(iso) {
+  const h = Math.round((new Date(iso).getTime() - Date.now()) / 3600000);
+  return h <= 0 ? 'en menos de una hora' : `en ${h} h`;
 }
 
 function exportarCSV(nombre, encabezado, filas) {
@@ -481,17 +551,44 @@ function exportarCSV(nombre, encabezado, filas) {
 }
 
 // --- Pestaña Números ---
-function pestanaNumeros(r, tickets, stats) {
+async function pestanaNumeros(r, tickets, stats) {
   if (!tickets.length) return el('p', { class: 'vacio' }, 'Los números se crean al activar la rifa.');
   const nombres = new Map(stats.map((s) => [s.seller_id, s.name]));
+  const ventas = await rpc('raffle_buyers', { p_raffle: r.id });
+  const porNumero = new Map();
+  for (const v of ventas) for (const t of v.tickets) porNumero.set(t.number, { ...v, pagado: t.paid });
+
+  const detalle = (n) => {
+    const v = porNumero.get(n);
+    if (!v) return;
+    const otros = v.tickets.map((t) => num(t.number, r.total_tickets));
+    hoja(el('div', { class: 'detalle-num' },
+      el('p', { class: 'detalle-grande' }, num(n, r.total_tickets)),
+      el('dl', { class: 'resumen' },
+        el('dt', {}, 'Comprador'), el('dd', {}, v.buyer_name),
+        el('dt', {}, 'Teléfono'), el('dd', {}, v.buyer_phone || 'No registrado'),
+        el('dt', {}, 'Vendió'), el('dd', {}, v.seller_name),
+        el('dt', {}, 'Pago'), el('dd', {}, v.pagado ? 'Pagado' : 'Pendiente de pago'),
+        el('dt', {}, 'Fecha'), el('dd', {}, new Date(v.created_at).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })),
+        otros.length > 1 ? [el('dt', {}, 'En la misma compra'), el('dd', {}, otros.join(', '))] : null),
+      v.buyer_phone ? el('a', { class: 'btn btn-whatsapp', target: '_blank', rel: 'noopener',
+        href: linkWhatsApp(v.buyer_phone, `Hola ${v.buyer_name}, te escribimos de la rifa "${r.name}". `) }, 'Escribirle por WhatsApp') : null),
+    { titulo: `Número ${num(n, r.total_tickets)}` });
+  };
+
   return el('div', {},
+    el('p', { class: 'ayuda' }, 'Toca un número vendido para ver quién lo compró.'),
     el('ul', { class: 'leyenda' },
       el('li', {}, el('i', { class: 'n-libre' }), 'Disponible'), el('li', {}, el('i', { class: 'n-apartado' }), 'Apartado'),
       el('li', {}, el('i', { class: 'n-vendido' }), 'Vendido y pagado'), el('li', {}, el('i', { class: 'n-pendiente' }), 'Vendido sin pagar')),
     el('div', { class: 'tablero' }, tickets.map((t) => {
       const apartado = t.status === 'held' && new Date(t.hold_until) > new Date();
-      const cls = t.status === 'sold' ? (t.paid ? 'n-vendido' : 'n-pendiente') : apartado ? 'n-apartado' : 'n-libre';
-      return el('span', { class: `n ${cls}`, title: t.status === 'sold' ? `Vendió ${nombres.get(t.seller_id) || ''}` : '' }, num(t.number, r.total_tickets));
+      const vendido = t.status === 'sold';
+      const cls = vendido ? (t.paid ? 'n-vendido' : 'n-pendiente') : apartado ? 'n-apartado' : 'n-libre';
+      const txt = num(t.number, r.total_tickets);
+      return vendido
+        ? el('button', { class: `n ${cls}`, title: `Vendió ${nombres.get(t.seller_id) || ''}`, 'aria-label': `Número ${txt}, vendido. Ver comprador`, onclick: () => detalle(t.number) }, txt)
+        : el('span', { class: `n ${cls}` }, txt);
     })));
 }
 
@@ -502,7 +599,8 @@ function pestanaConfig(r) {
     el('dl', { class: 'resumen' },
       el('dt', {}, 'Modo de venta'), el('dd', {}, MODOS[r.sale_mode][0]),
       el('dt', {}, 'Precio por boleto'), el('dd', {}, dinero(r.ticket_price)),
-      el('dt', {}, 'Apartado'), el('dd', {}, `${r.hold_minutes} minutos`),
+      el('dt', {}, 'Apartado del papá'), el('dd', {}, `${r.hold_minutes} minutos`),
+      el('dt', {}, 'Apartado del comprador'), el('dd', {}, `${r.reserve_hours || 24} horas`),
       el('dt', {}, 'Cómo se sortea'), el('dd', {}, r.draw_method || 'Sin definir')),
     el('a', { class: 'btn btn-sec', href: `#/rifa/${r.id}/editar` }, 'Editar datos y fecha del sorteo'),
     ['active', 'pending_payment'].includes(r.status) ? el('form', { class: 'form form-compacto', onsubmit: async (ev) => {
@@ -522,12 +620,19 @@ async function vistaRKN() {
   await cargarClubes();
   if (!S.esRKN) throw new Error('SIN_PERMISO');
   aplicarTema('general');
-  const [st, clubes, pendientes, ajustes] = await Promise.all([
+  const [st, clubes, pendientes, ajustes, rifasTodas] = await Promise.all([
     rpc('platform_stats'),
     q(sb.from('clubs').select('*').order('created_at', { ascending: false })),
     q(sb.from('raffles').select('id,name,club_id,total_tickets,created_at').eq('status', 'pending_payment').order('created_at')),
     q(sb.from('platform_settings').select('*')),
+    q(sb.from('raffles').select('id,name,club_id,created_at')),
   ]);
+  const visto = ultimaVisitaRKN();
+  const esNuevo = (iso) => new Date(iso).getTime() > visto;
+  const clubesNuevos = clubes.filter((c) => esNuevo(c.created_at));
+  const rifasNuevas = rifasTodas.filter((r) => esNuevo(r.created_at));
+  localStorage.setItem(CLAVE_VISTO, String(Date.now()));
+  S.novedadesRKN = 0;
   const nombreClub = new Map(clubes.map((c) => [c.id, c.name]));
   const aj = ajustes[0];
 
@@ -543,7 +648,7 @@ async function vistaRKN() {
   const tablaClubes = el('table', { class: 'tabla' },
     el('thead', {}, el('tr', {}, ['Club', 'Ciudad', 'Disciplina', 'Registro', 'Estado', ''].map((h) => el('th', {}, h)))),
     el('tbody', {}, clubes.map((c) => el('tr', {},
-      el('td', {}, el('a', { href: `#/club/${c.id}` }, c.name)), el('td', {}, c.city || ''), el('td', {}, tema(c.discipline).nombre),
+      el('td', {}, el('a', { href: `#/club/${c.id}` }, c.name), esNuevo(c.created_at) ? el('span', { class: 'estado estado-nuevo' }, 'Nuevo') : null), el('td', {}, c.city || ''), el('td', {}, tema(c.discipline).nombre),
       el('td', {}, fechaCorta(c.created_at)), el('td', {}, el('span', { class: `estado estado-club-${c.status}` }, ESTADOS_CLUB[c.status])),
       el('td', {}, el('select', { 'aria-label': `Cambiar estado de ${c.name}`, onchange: async (e) => {
         try { await rpc('platform_set_club_status', { p_club: c.id, p_status: e.target.value }); aviso('Estado actualizado.', 'exito'); } catch (err) { avisoError(err); }
@@ -553,8 +658,21 @@ async function vistaRKN() {
   const limite = el('input', { type: 'number', min: 0, value: aj.free_ticket_limit });
   const precio = el('input', { type: 'number', min: 0, value: aj.price_per_raffle });
 
+  const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+  const partes = [
+    clubesNuevos.length ? plural(clubesNuevos.length, 'club nuevo', 'clubes nuevos') : null,
+    rifasNuevas.length ? plural(rifasNuevas.length, 'rifa nueva', 'rifas nuevas') : null,
+    pendientes.length ? plural(pendientes.length, 'rifa esperando pago', 'rifas esperando pago') : null,
+  ].filter(Boolean);
+  const novedades = el('section', { class: 'banda ' + (partes.length ? 'banda-alerta' : 'banda-info') },
+    el('p', {}, el('strong', {}, visto ? `Desde tu última visita (${haceCuanto(new Date(visto).toISOString())}): ` : 'Primera visita al panel: '),
+      partes.length ? partes.join(', ') + '.' : 'sin novedades.'),
+    clubesNuevos.length ? el('ul', { class: 'novedades' }, clubesNuevos.slice(0, 10).map((c) => el('li', {},
+      el('a', { href: `#/club/${c.id}` }, c.name), ` · ${[tema(c.discipline).nombre, c.city].filter(Boolean).join(', ')} · ${haceCuanto(c.created_at)}`))) : null);
+
   vaciar(app, marco(
     el('h1', {}, 'Panel RKN Sports'),
+    novedades,
     el('dl', { class: 'kpis kpis-grandes' },
       kpi('Clubes', st.clubs.total, `${st.clubs.with_active_raffle} con rifa activa`),
       kpi('Rifas', st.raffles.total, `${st.raffles.active} activas · ${st.raffles.closed} cerradas`),
@@ -616,7 +734,8 @@ async function enrutar() {
 }
 
 async function iniciar() {
-  const { data } = await sb.auth.getSession();
+  const { data, error } = await sb.auth.getSession();
+  if (error) { console.error(error); errorAcceso = errorAcceso || error.message; }
   S.sesion = data.session;
   sb.auth.onAuthStateChange((evento, sesion) => {
     const antes = !!S.sesion;

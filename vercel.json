@@ -3,6 +3,10 @@
     {
       "source": "/v/:token",
       "destination": "/vender.html"
+    },
+    {
+      "source": "/c/:code",
+      "destination": "/comprar.html"
     }
   ],
   "headers": [

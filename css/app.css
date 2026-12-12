@@ -339,3 +339,51 @@ input[type=file] { padding: .5em; }
 .tabla th, .tabla td { text-align: left; padding: .6rem .8rem; border-bottom: 1px solid var(--linea); white-space: nowrap; }
 .tabla th { color: var(--gris); font-weight: 600; }
 .tabla select { min-height: 36px; padding: .2em .5em; }
+
+.globo { display: inline-grid; place-items: center; min-width: 1.4em; height: 1.4em; margin-left: .4em; padding: 0 .35em; border-radius: 99px; background: var(--sol); color: var(--tinta); font-size: .8rem; font-weight: 800; }
+.novedades { margin: .4rem 0 0; padding-left: 1.2rem; }
+.novedades li { margin: .15rem 0; }
+.estado-nuevo { background: var(--sol); color: var(--tinta); margin-left: .5rem; }
+
+/* Equipo: ritmo de ventas */
+.equipo-resumen { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; margin-bottom: .6rem; }
+.equipo-resumen div { background: var(--tinta); color: #fff; border-radius: var(--radio); padding: .7rem .6rem; display: grid; text-align: center; }
+.equipo-resumen strong { font: 800 1.8rem/1 var(--display); color: var(--sol); }
+.equipo-resumen span { font-size: .78rem; color: #C9D5E2; margin-top: .2rem; }
+.rank-cuerpo { flex: 1; min-width: 0; display: grid; gap: .35rem; }
+.rank-fila { display: flex; justify-content: space-between; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.rank .rank-nombre { flex: none; }
+.rank-vendidos small { font-size: .9rem; color: var(--gris); font-weight: 700; }
+.rank-lider .rank-vendidos small { color: #C9D5E2; }
+.barra-rank { height: 8px; margin: 0; background: var(--linea); }
+.barra-rank > span { background: var(--equipo); }
+.rank-lider .barra-rank { background: rgba(255,255,255,.18); }
+.rank-lider .barra-rank > span { background: var(--sol); }
+.ritmo { font-size: .75rem; font-weight: 700; padding: .1rem .55rem; border-radius: 99px; white-space: nowrap; }
+.ritmo-completo { background: #D7F0E2; color: #0F5C35; }
+.ritmo-adelante { background: var(--sol-suave); color: #5A4100; }
+.ritmo-ritmo { background: #DDEBFA; color: #123A63; }
+.ritmo-acelerar { background: #FBE3D6; color: #8A3A12; }
+.ritmo-cero { background: var(--fondo); color: var(--gris); }
+
+.detalle-num { display: grid; gap: .8rem; }
+.detalle-grande { font: 800 4rem/1 var(--display); color: var(--tinta); text-align: center; margin: 0; }
+.admin .n-vendido { color: #fff; }
+
+/* Pestañas: siempre caben las cuatro, aun en celulares angostos */
+.pestanas { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; overflow: visible; gap: 0; }
+.pestana { white-space: normal; line-height: 1.15; padding: .65rem .2rem; font-size: .92rem; text-align: center; }
+
+.admins { margin-top: 2rem; padding-top: .4rem; border-top: 2px solid var(--linea); }
+
+/* Enlace de compra */
+.compartir { background: var(--blanco); border-radius: var(--radio); padding: .9rem 1rem; margin-top: .6rem; border-left: 6px solid var(--whatsapp); }
+.compartir-titulo { font: 800 1.25rem var(--display); margin: 0 0 .2rem; }
+.compartir .fila-botones { margin-bottom: 0; }
+.n-reservado-mio { background: var(--sol-suave); color: #5A4100; box-shadow: inset 0 0 0 2px var(--sol); }
+.venta-pendiente { border-left: 6px solid var(--sol); }
+.pestana .globo { margin-left: .3em; }
+.comprador .marcador-compra .marcador-grande { font-size: clamp(3.4rem, 16vw, 4.8rem); }
+
+.btn-compartir { font-size: 1.15rem; min-height: 60px; margin-bottom: .5rem; }
+.compartir .btn-texto { font-size: .9rem; color: var(--gris); }
