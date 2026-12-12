@@ -113,6 +113,10 @@ const ERRORES = {
   LA_RIFA_NO_ESTA_ACTIVA: 'La rifa no está activa.',
   LA_RIFA_NO_ESTA_PENDIENTE_DE_PAGO: 'La rifa no está pendiente de pago.',
   ESTADO_NO_PERMITIDO: 'Ese estado no está permitido.',
+  SOLO_EL_DUENO: 'Solo el dueño del club puede hacer esto.',
+  NO_ES_ADMINISTRADOR: 'Esa persona ya no es administrador del club.',
+  NO_SE_PUEDE_QUITAR_AL_DUENO: 'No se puede quitar al dueño. Primero debe pasar la propiedad a otro administrador.',
+  EL_DUENO_DEBE_PASAR_LA_PROPIEDAD: 'Como dueño, primero debes hacer dueño a otro administrador.',
 };
 
 export function textoError(e) {
